@@ -107,6 +107,17 @@
 		hw_margin_ms = <1000>;
 		always-running;
 	};
+
+	/*
+	 * RJ45 LEDs: serial LED interface with two LEDs per port, LED0 =
+	 * link/activity and LED1 = speed, set up with the stock firmware's
+	 * functions. U-Boot leaves a 3-LED, all-port scan setup behind.
+	 */
+	port-leds {
+		compatible = "realtek,rtl8380-leds";
+		realtek,led-mode = <0>;
+		realtek,led-modes = <0x0 0x8>;
+	};
 };
 
 /*

@@ -127,26 +127,35 @@ with their bits set.
 
 ## RJ45 LEDs
 
-The RJ45 LEDs hang off RTL8231 pins 0..21, which the switch's LED engine
-drives through the RTL8231's LED registers. The stock firmware never changes
-the RTL8231 pin modes, but the Linux driver resets every pin to GPIO. On the
-board the RJ45 LEDs then stayed dark. Pins 0..21 in LED mode lit all of them
-permanently, because the LED registers stayed 0 while the RTL8231 was
-reached by bit-banging, which switches the hardware MDIO engine
-(`0xbb00a0e0` bit 0) off.
+The RJ45 LEDs come from the switch's LED controller over its **serial** LED
+interface, with two LEDs per port (LED0 = link/activity, LED1 = speed). The
+stock firmware sets this up from its hardware profile. U-Boot runs a Realtek
+demo profile instead and leaves a scan-mode, 3-LED, all-port setup behind,
+with which every RJ45 LED stays on.
 
-The DTS therefore:
+The switch driver now has an RTL838x `led_init`, configured by a
+`realtek,rtl8380-leds` node:
 
-* puts the RTL8231 on `&mdio_aux`, the hardware controller, so the LED
-  engine can update it;
-* returns pins 0..21 to LED mode (`port_led_pins`). The `leds` node requests
-  that state: the RTL8231's pin controller is registered on the expander
-  itself, so the expander node cannot request it without waiting for
-  itself.
+* `realtek,led-mode`: LED interface (`LED_MODE_SEL` at `0x1004`): 0 = serial,
+  1 = single color scan, 2 = bi-color scan;
+* `realtek,led-modes`: the function of LED0..LED2 (`LED_MODE_CTRL` at
+  `0xa004`, for ports 0-23 and 24-27). Their number sets the LEDs per port
+  (`LED_MASK_SEL` in `LED_GLB_CTRL` at `0xa000`, again for both port groups,
+  which in serial mode sets the length of the bit stream);
+* the LEDs of the ports with a PHY or PCS are enabled (`LED_P_EN_CTRL` at
+  `0xa008`).
 
-Status: tested on the board, not solved yet. Over `&mdio_aux` the Ring /
-Fault / RM LEDs still work, but the RJ45 LEDs are still all on, so the LED
-engine does not update the RTL8231 yet.
+Without the node the bootloader's setup is kept. This board uses
+`realtek,led-mode = <0>` and `realtek,led-modes = <0x0 0x8>`, the stock
+firmware's values: serial, `LED_MODE_CTRL = 0x7d00`, `LED_P_EN_CTRL = 0xff00`
+and 2 LEDs per port. Found on the board with `devmem`: those four registers
+gave per-port LEDs.
+
+The RTL8231 is on `&mdio_aux`, and its pins 0..21 are kept in LED mode
+(`port_led_pins`, requested from the `leds` node). Whether that is needed
+for the RJ45 LEDs is not yet tested.
+
+Status: verified on the board, the RJ45 LEDs show link/activity and speed.
 
 ## Flash layout
 
