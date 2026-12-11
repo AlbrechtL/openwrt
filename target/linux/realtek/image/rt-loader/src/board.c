@@ -103,6 +103,30 @@ found:
 }
 
 /*
+ * board_watchdog_kick() toggles the GPIO of an external watchdog, for boards whose bootloader
+ * keeps one armed and kicks it all the time (U-Boot's hw_watchdog_reset()). From U-Boot's bootm
+ * until the kernel's gpio-wdt driver takes over nothing else does, and the decompression alone
+ * can outlast the watchdog's timeout. WDT_GPIO is the SoC GPIO line (0..23 = A0..C7) and comes
+ * from the makefile; it is -1 (no kick) unless a device sets RT_LOADER_WDT_GPIO. RTL838x and
+ * RTL839x keep port A in bits 31..24 of the GPIO registers, B in 23..16 and C in 15..8.
+ */
+
+#define RTL83XX_GPIO_CTRL_REG		0xb8003500
+#define RTL83XX_GPIO_DIR_REG		0xb8003508
+#define RTL83XX_GPIO_DATA_REG		0xb800350c
+
+void board_watchdog_kick(void)
+{
+#if WDT_GPIO >= 0
+	unsigned int mask = 1 << (24 - 8 * (WDT_GPIO / 8) + WDT_GPIO % 8);
+
+	iowrite32(ioread32(RTL83XX_GPIO_CTRL_REG) & ~mask, RTL83XX_GPIO_CTRL_REG);
+	iowrite32(ioread32(RTL83XX_GPIO_DIR_REG) | mask, RTL83XX_GPIO_DIR_REG);
+	iowrite32(ioread32(RTL83XX_GPIO_DATA_REG) ^ mask, RTL83XX_GPIO_DATA_REG);
+#endif
+}
+
+/*
  * board_panic() is called in critical cases. Whatever is needed can be done here. Maybe
  * an automatic reboot can be issued some day. For now just halt processing.
  */
