@@ -54,6 +54,7 @@ static long long read_int(unsigned char *ptr, int size)
  *Copyright (c) 1999-2005  Igor Pavlov
  */
 
+#include "board.h"
 #include "memory.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -540,6 +541,7 @@ int unlzma(unsigned char *buf, long in_len,
 	int lc, pb, lp;
 	uint32_t pos_state_mask;
 	uint32_t literal_pos_mask;
+	uint32_t wdt_count = 0;
 	uint16_t *p;
 	int num_probs;
 	struct rc rc;
@@ -626,6 +628,11 @@ int unlzma(unsigned char *buf, long in_len,
 		int pos_state =	get_pos(&wr) & pos_state_mask;
 		uint16_t *prob = p + LZMA_IS_MATCH +
 			(cst.state << LZMA_NUM_POS_BITS_MAX) + pos_state;
+
+		/* A few milliseconds apart: keep an external watchdog quiet */
+		if (!(++wdt_count & 0x7fff))
+			board_watchdog_kick();
+
 		if (rc_is_bit_0(&rc, prob)) {
 			if (process_bit0(&wr, &rc, &cst, p, pos_state, prob,
 					lc, literal_pos_mask)) {

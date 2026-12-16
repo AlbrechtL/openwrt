@@ -68,6 +68,9 @@ FLASH_ADDR	?= $(FLASH_ADDR_NONE)
 KERNEL_ADDR_NONE := 0x0
 KERNEL_ADDR 	?= $(KERNEL_ADDR_NONE)
 
+# SoC GPIO of an external watchdog to toggle while loading, -1 for none
+WDT_GPIO	?= -1
+
 CC		:= $(CROSS_COMPILE)gcc
 LD		:= $(CROSS_COMPILE)ld
 OBJCOPY		:= $(CROSS_COMPILE)objcopy
@@ -76,6 +79,7 @@ OBJDUMP		:= $(CROSS_COMPILE)objdump
 CFLAGS		= -fpic -mabicalls -O2 -fno-builtin-printf -Iinclude
 CFLAGS		+= -DFLASH_ADDR=$(FLASH_ADDR)
 CFLAGS		+= -DKERNEL_ADDR=$(KERNEL_ADDR)
+CFLAGS		+= -DWDT_GPIO=$(WDT_GPIO)
 
 ASFLAGS		= -fpic -msoft-float -Iinclude
 

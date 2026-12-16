@@ -41,6 +41,7 @@ DEVICE_VARS += \
         H3C_PRODUCT_ID \
 	HASIVO_MODEL \
 	LINKSYS_HEADER \
+	RT_LOADER_WDT_GPIO \
 	ZYNFW_BOARD \
 	ZYNFW_ALIGN \
 	ZYXEL_VERS
@@ -52,6 +53,7 @@ endef
 
 define Build/rt-loader
 	$(MAKE) all clean -C rt-loader CROSS_COMPILE="$(TARGET_CROSS)" \
+		$(if $(RT_LOADER_WDT_GPIO),WDT_GPIO=$(RT_LOADER_WDT_GPIO)) \
 		KERNEL_IMG_IN="$@" KERNEL_IMG_OUT="$@.new" BUILD_DIR="$@.build"
 	mv "$@.new" "$@"
 endef
