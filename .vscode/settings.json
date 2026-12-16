@@ -5,6 +5,27 @@
     "files.trimFinalNewlines": true,
     "files.eol": "\n",
 
+    "C_Cpp.intelliSenseEngine": "disabled",
+    "C_Cpp.autocomplete": "disabled",
+    "python.languageServer": "None",
+    "cSpell.enabled": false,
+    "search.followSymlinks": false,
+    "files.watcherExclude": {
+        "**/build_dir/**": true,
+        "**/staging_dir/**": true,
+        "**/dl/**": true,
+        "**/tmp/**": true,
+        "**/bin/**": true,
+        "**/feeds/**": true
+    },
+    "search.exclude": {
+        "build_dir": true,
+        "staging_dir": true,
+        "dl": true,
+        "tmp": true,
+        "bin": true
+    },
+
     "[diff]": {
         "files.trimTrailingWhitespace": false
     }
