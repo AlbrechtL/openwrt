@@ -322,6 +322,11 @@
 		enable_uart1: pinmux_enable_uart1 {
 			pinctrl-single,bits = <0x0 0x10 0x10>;
 		};
+
+		/* JTAG_SEL = 2: use the JTAG pins (e.g. GPIO 12, 14) as GPIOs */
+		disable_jtag: pinmux_disable_jtag {
+			pinctrl-single,bits = <0x0 0x8 0xc>;
+		};
 	};
 
 	/* LED_GLB_CTRL */
