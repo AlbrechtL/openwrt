@@ -93,8 +93,10 @@ void *relocate(void *src, int len, unsigned long reg_a1, unsigned long reg_a2)
 
 	printf("Relocate %d bytes from 0x%08x to 0x%08x\n", len, src, addr);
 
+	board_watchdog_kick();
 	memcpy(addr, src, len);
 	flush_cache(addr, len);
+	board_watchdog_kick();
 
 	return addr;
 }
@@ -140,6 +142,7 @@ void *decompress(void *out, void *in, int len)
 
 	printf("Final kernel size is %d bytes\n", outlen);
 	flush_cache(out, outlen);
+	board_watchdog_kick();
 
 	return out;
 }
@@ -221,6 +224,7 @@ void main(unsigned long reg_a0, unsigned long reg_a1,
 	 * first run and have them at hand after relocation.
 	 */
 	if (_my_run_count == 1) {
+		board_watchdog_kick();
 		welcome();
 		fn = relocate(_my_load_addr, _my_load_size, reg_a1, reg_a2);
 		fn(reg_a0, reg_a1, reg_a2, reg_a3);
@@ -242,5 +246,6 @@ void main(unsigned long reg_a0, unsigned long reg_a1,
 	fn = decompress(_kernel_load_addr, _kernel_data_addr, _kernel_data_size);
 
 	printf("Booting kernel from 0x%08x ...\n\n", fn);
+	board_watchdog_kick();
 	fn(reg_a0, reg_a1, reg_a2, reg_a3);
 }
