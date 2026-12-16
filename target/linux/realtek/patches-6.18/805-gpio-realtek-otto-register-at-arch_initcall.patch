@@ -1,0 +1,45 @@
+From: Albrecht Lohofener <albrecht@albrechtloh.de>
+Subject: gpio: realtek-otto: register at arch_initcall
+
+Some boards have an external watchdog on a SoC GPIO that the bootloader
+keeps kicking and that cannot be disabled. With the controller driver at
+device_initcall, the gpio-wdt driver can only start kicking late in the
+boot, after the network and flash drivers, or, when it is registered at
+arch_initcall, not before deferred probing is enabled at late_initcall.
+On the RTL8332M 8FE switch the watchdog resets the board about 1.3 s
+after the kernel starts.
+
+Register the controller at arch_initcall, so it is bound by the time the
+devices are populated at arch_initcall_sync and the gpio-wdt driver can
+probe right away.
+
+Signed-off-by: Albrecht Lohofener <albrecht@albrechtloh.de>
+---
+--- a/drivers/gpio/gpio-realtek-otto.c
++++ b/drivers/gpio/gpio-realtek-otto.c
+@@ -474,7 +474,24 @@
+ 	},
+ 	.probe = realtek_gpio_probe,
+ };
+-module_platform_driver(realtek_gpio_driver);
++/*
++ * Register early, so the controller is bound before the platform devices
++ * that use its lines are created. A GPIO watchdog driver registered at
++ * arch_initcall level (CONFIG_GPIO_WATCHDOG_ARCH_INITCALL) can then probe
++ * at once instead of being deferred until late_initcall: boards with an
++ * external watchdog armed by the bootloader must be kicked early.
++ */
++static int __init realtek_gpio_init(void)
++{
++	return platform_driver_register(&realtek_gpio_driver);
++}
++arch_initcall(realtek_gpio_init);
++
++static void __exit realtek_gpio_exit(void)
++{
++	platform_driver_unregister(&realtek_gpio_driver);
++}
++module_exit(realtek_gpio_exit);
+ 
+ MODULE_DESCRIPTION("Realtek Otto GPIO support");
+ MODULE_AUTHOR("Sander Vanheule <sander@svanheule.net>");
