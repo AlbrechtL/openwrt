@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+/*
+ * RTL8332M 8FE switch: 8 x 10/100 copper ports on the internal Fast Ethernet
+ * PHYs of an RTL8332M (RTL838x family), 128 MiB DDR3, 16 MiB SPI-NOR, and an
+ * RTL8231 GPIO expander for the board LEDs and power inputs.
+ */
+
+#include "rtl838x.dtsi"
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	compatible = "albrecht,rtl8332m-8fe-switch", "realtek,rtl838x-soc";
+	model = "RTL8332M 8FE switch";
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x8000000>;
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		/* Front reset button, reads 0 while pressed */
+		reset {
+			label = "reset";
+			gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <100>;
+		};
+
+		/*
+		 * Power input monitors, "on" while the input pin is high; that
+		 * this means "power present" is inferred. They are switches, not
+		 * buttons: a supply present at boot must not count as a button
+		 * press, which would start failsafe mode.
+		 */
+		pwr1 {
+			label = "pwr1";
+			gpios = <&gpio1 27 GPIO_ACTIVE_HIGH>;
+			linux,code = <BTN_0>;
+			linux,input-type = <EV_SW>;
+			debounce-interval = <100>;
+		};
+
+		pwr2 {
+			label = "pwr2";
+			gpios = <&gpio1 28 GPIO_ACTIVE_HIGH>;
+			linux,code = <BTN_1>;
+			linux,input-type = <EV_SW>;
+			debounce-interval = <100>;
+		};
+	};
+
+	/* Active low, checked on the board */
+	leds {
+		compatible = "gpio-leds";
+
+		/*
+		 * Also put the RJ45 LED pins of the RTL8231 back into LED mode,
+		 * after its driver reset every pin to GPIO. This cannot be done
+		 * from the expander node: its pin controller only exists once
+		 * the expander has probed.
+		 */
+		pinctrl-names = "default";
+		pinctrl-0 = <&port_led_pins>;
+
+		led_ring: led-0 {
+			label = "ring";
+			gpios = <&gpio1 22 GPIO_ACTIVE_LOW>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			function-enumerator = <0>;
+		};
+
+		/* Also switches the alarm relay */
+		led_fault: led-1 {
+			label = "fault";
+			gpios = <&gpio1 23 GPIO_ACTIVE_LOW>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_FAULT;
+		};
+
+		led_rm: led-2 {
+			label = "rm";
+			gpios = <&gpio1 25 GPIO_ACTIVE_LOW>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			function-enumerator = <1>;
+		};
+	};
+
+	/*
+	 * External watchdog: U-Boot's hw_watchdog_reset() and the stock
+	 * firmware both toggle GPIO A1 continuously, so it is armed from
+	 * power-on. Its timeout is unknown; nothing kicks it between
+	 * rt-loader and the probe of this driver.
+	 */
+	watchdog {
+		compatible = "linux,wdt-gpio";
+		gpios = <&gpio0 1 GPIO_ACTIVE_HIGH>;
+		hw_algo = "toggle";
+		hw_margin_ms = <1000>;
+		always-running;
+	};
+
+	/*
+	 * RJ45 LEDs: serial LED interface with two LEDs per port, LED0 =
+	 * link/activity and LED1 = speed, set up with the stock firmware's
+	 * functions. U-Boot leaves a 3-LED, all-port scan setup behind.
+	 */
+	port-leds {
+		compatible = "realtek,rtl8380-leds";
+		realtek,led-mode = <0>;
+		realtek,led-modes = <0x0 0x8>;
+	};
+};
+
+/*
+ * U-Boot leaves GPIO 12 and 14 on their JTAG function, where the reset
+ * button reads as pressed. Hog the GPIO function here rather than from
+ * &gpio0: pinctrl-single probes at device_initcall, and gpio0 must not
+ * wait for it, or the watchdog would start too late. The reset-mac hog
+ * below has already driven GPIO 12 high when the mux switches over.
+ */
+&pinmux {
+	pinctrl-names = "default";
+	pinctrl-0 = <&disable_jtag>;
+};
+
+&gpio0 {
+	/* Pulled low, this resets the board (stock "swreset"). Keep it high. */
+	reset-mac {
+		gpio-hog;
+		gpios = <12 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "reset-mac";
+	};
+};
+
+/*
+ * The RTL8231 sits on the auxiliary MDIO bus (MDC = GPIO A2, MDIO = GPIO A3).
+ * Use the hardware controller, not bit-banging: through it the switch's LED
+ * engine updates the RJ45 LEDs on the RTL8231.
+ */
+&mdio_aux {
+	status = "okay";
+
+	gpio1: expander@0 {
+		compatible = "realtek,rtl8231";
+		reg = <0x0>;
+
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&gpio1 0 0 37>;
+
+		/* RJ45 LEDs, driven by the switch's LED engine */
+		port_led_pins: port-led-pins {
+			pins = "gpio0", "gpio1", "gpio2", "gpio3", "gpio4", "gpio5",
+			       "gpio6", "gpio7", "gpio8", "gpio9", "gpio10", "gpio11",
+			       "gpio12", "gpio13", "gpio14", "gpio15", "gpio16", "gpio17",
+			       "gpio18", "gpio19", "gpio20", "gpio21";
+			function = "led";
+		};
+
+		/* Software control of the LED matrix is not used */
+		led-controller {
+			compatible = "realtek,rtl8231-leds";
+			status = "disabled";
+		};
+
+		/*
+		 * TODO: pins 24 and 26 are a bit-banged I2C bus to an ATECC608
+		 * at 0x60 (which pin is SCL and which is SDA is not known).
+		 */
+	};
+};
+
+&spi0 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x00000000 0x0e0000>;
+				read-only;
+			};
+			partition@e0000 {
+				label = "u-boot-env";
+				reg = <0x000e0000 0x010000>;
+			};
+			partition@f0000 {
+				/* key=value block holding "mac=" and "sn=" */
+				label = "sysinfo";
+				reg = <0x000f0000 0x010000>;
+				read-only;
+			};
+			partition@100000 {
+				label = "jffs2_cfg";
+				reg = <0x00100000 0x100000>;
+			};
+			partition@200000 {
+				label = "jffs2_log";
+				reg = <0x00200000 0x100000>;
+			};
+			/*
+			 * The stock RUNTIME1 (0x300000) and RUNTIME2 (0x980000)
+			 * slots merged. U-Boot's "boota" boots slot 0 from here.
+			 */
+			partition@300000 {
+				label = "firmware";
+				compatible = "openwrt,uimage", "denx,uimage";
+				openwrt,ih-magic = <0x83800000>;
+				reg = <0x00300000 0x0d00000>;
+			};
+		};
+	};
+};
+
+/* Internal 10/100 PHYs of the RTL8332M */
+&mdio_bus0 {
+	PHY_C22(8, 8)
+	PHY_C22(9, 9)
+	PHY_C22(10, 10)
+	PHY_C22(11, 11)
+	PHY_C22(12, 12)
+	PHY_C22(13, 13)
+	PHY_C22(14, 14)
+	PHY_C22(15, 15)
+};
+
+/*
+ * The FE PHYs report the id of the RTL8380's internal gigabit PHY, and
+ * BMSR/ESTATUS/GBCR claim 1000BASE-T Full as well. Only 10/100 is wired.
+ */
+&phy8 { max-speed = <100>; };
+&phy9 { max-speed = <100>; };
+&phy10 { max-speed = <100>; };
+&phy11 { max-speed = <100>; };
+&phy12 { max-speed = <100>; };
+&phy13 { max-speed = <100>; };
+&phy14 { max-speed = <100>; };
+&phy15 { max-speed = <100>; };
+
+&switch0 {
+	ethernet-ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Reversed on the front panel: port n is MAC 16 - n (checked on the board) */
+		SWITCH_PORT(8, 8, internal)
+		SWITCH_PORT(9, 7, internal)
+		SWITCH_PORT(10, 6, internal)
+		SWITCH_PORT(11, 5, internal)
+		SWITCH_PORT(12, 4, internal)
+		SWITCH_PORT(13, 3, internal)
+		SWITCH_PORT(14, 2, internal)
+		SWITCH_PORT(15, 1, internal)
+
+		port@28 {
+			ethernet = <&ethernet0>;
+			reg = <28>;
+			phy-mode = "internal";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+	};
+};
