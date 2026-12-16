@@ -22,12 +22,139 @@ Ethernet member of the RTL838x family.
 
 ## Kernel support for the RTL833x
 
-The RTL8330/RTL8332 share the RTL8380 family ID. The kernel tells them apart
-by the chip ID in `MODEL_NAME_INFO` (`soc_is_rtl833x()` in `mach-rtl-otto.h`).
-Their ports 0..23 are Fast Ethernet only, so the internal PHY driver
-(`realtek_multiport.c`) and the DSA driver (`otto_mac.c`) offer only 10/100
-on those ports, and the cable test is refused there. The board setup also
-accepts the `realtek,rtl8330-soc` and `realtek,rtl8332-soc` compatibles.
+The RTL8330/RTL8332 share the RTL8380 family ID, and the internal Fast
+Ethernet PHYs of their ports 0..23 (RTL8208L) report the id of the RTL8380's
+internal gigabit PHY (RTL8218B, `0x001cca40`). The PHY driver
+(`realtek_multiport.c`) tells the two apart by the PHY's own registers: the
+RTL8208L has no extended status in BMSR (bit 8), or none that offers
+1000BASE-T (ESTATUS bits 13/12). It binds as **Realtek RTL8208L (internal)**:
+10/100 only (`PHY_BASIC_FEATURES`), link setup and status by genphy (PHYSR
+and the MDI-X control in PHYCR1 are of the gigabit PHY), and no cable test
+(RTCT forces 1000/Full).
+
+Nothing else knows about the RTL833x: phylink limits each port to what both
+MAC and PHY support, so the DSA driver is unchanged, and the kernel has no
+SoC detection or `realtek,rtl8330-soc`/`realtek,rtl8332-soc`
+compatibles. The board uses
+`realtek,rtl838x-soc`.
+
+This is the reworked version after the review of the upstream PR, see the
+next section. The PR itself still has the first version.
+
+## Upstream PR #27567: review feedback
+
+PR: https://github.com/openwrt/openwrt/pull/27567, "realtek: Add RTL8332 SoC
+Support", from the branch `rtl8332m-upstream` on top of `627e6a5607`:
+
+| Commit | Subject |
+|---|---|
+| `57734a1cf3` | realtek: add RTL8330/RTL8332 SoC detection |
+| `10701fd56f` | realtek: dsa: limit RTL833x ports 0..23 to 10/100 |
+| `abf7c25b01` | realtek: phy: support the 10/100 internal PHYs of RTL833x |
+| `3006f7577a` | realtek: dsa: set up RTL838x port LEDs from DT |
+
+`rtl8332m-device` (this branch, local) is stacked on it.
+
+### Open review threads
+
+1. **greptile (P1)**, `realtek_multiport.c:1653` (`rtl8218b_int_is_fe()`):
+   "PHY module no longer builds". With `CONFIG_REALTEK_PHY_MULTIPORT=m`,
+   `soc_is_rtl833x()` refers to `soc_info`, which the board code does not
+   export, so the module fails to link. rtl838x builds the driver in (`=y`),
+   so our builds did not catch it.
+2. **plappermaul**, `realtek_multiport.c:1654`: "This mixes MAC and PHY. I
+   assume your issue is, that RTL8208L (internal fast ethernet) has the same
+   id as the internal RTL8218B (gigabit ethernet). Please stay on the PHY side
+   expand the detection and try something into this direction."
+
+   ```c
+   if ((phydev->phy_id & 0xfffffff0) == PHY_ID_RTL8218B_I) {
+       int val;
+
+       val = phy_read(phydev, MII_BMSR);
+       if (val < 0)
+           return PHY_IS_NOT_RTL821X;
+
+       if (!(val & BMSR_ESTATEN))
+           return PHY_IS_RTL8208L_I;
+
+       val = phy_read(phydev, MII_ESTATUS);
+       if (val < 0)
+           return PHY_IS_NOT_RTL821X;
+
+       if (!(val & (ESTATUS_1000_TFULL | ESTATUS_1000_THALF)))
+           return PHY_IS_RTL8208L_I;
+
+       return PHY_IS_RTL8218B_I;
+   }
+   ```
+3. **plappermaul**, `otto_mac.c:357` (the `priv->family_id ==
+   RTL8380_FAMILY_ID && soc_is_rtl833x()` check in
+   `otto_mac_phylink_get_caps()`): "family_id is deprecated. Please find
+   another implementation. May this is solved as soon as the PHY detection
+   works."
+
+The bot's warning about the commit email is done: the address is now
+linked to the GitHub account.
+
+### The rework (new commits on `rtl8332m-device`)
+
+No rebase yet, so nothing is lost while the hardware is not at hand. The
+rework went in as new commits on top:
+
+| Commit | What | Threads |
+|---|---|---|
+| `f1cb0d105c` | realtek: phy: detect the RTL8208L internal FE PHY by its registers: the reviewer's detection (`rtl8218b_int_match_type()`), a `match_phy_device` for each of the two drivers, a new entry "Realtek RTL8208L (internal)", and the RTL8218B (internal) entry back to its original ops. No `mach-rtl-otto.h` include any more. | 1, 2 |
+| `c655cff423` | Revert "realtek: dsa: limit RTL833x ports 0..23 to 10/100" | 3 |
+| `693231e0e9` | Revert "realtek: add RTL8330/RTL8332 SoC detection": no users left | 1 |
+| `d9f81c7610` | realtek: rtl8332m-fe-switch: use the rtl838x-soc compatible | - |
+
+### Next steps (after the hardware checks below)
+
+1. Make the clean series on a fresh branch from `627e6a5607`:
+   1. `realtek: phy: add the RTL8208L internal Fast Ethernet PHY`:
+      `abf7c25b01` and `f1cb0d105c` squashed, so only the new code is left;
+      the commit message says how the PHYs are told apart and why genphy;
+   2. `3006f7577a` (LEDs), unchanged.
+2. `git diff <new> rtl8332m-device -- target/linux/realtek/files-6.18
+   target/linux/realtek/patches-6.18` must show only the device commits'
+   changes (the gpio arch_initcall patch).
+3. `git push --force-with-lease origin <new>:rtl8332m-upstream`.
+4. Update the PR text: drop the SoC detection and DSA commits, and describe
+   the RTL8208L commit.
+5. Reply to the threads: thread 2, done as suggested, with the register
+   values read on the board; thread 3, the MAC change is dropped because
+   phylink limits through the PHY; thread 1, obsolete because `soc_info` is
+   no longer used.
+6. Rebase the device commits on the new `rtl8332m-upstream` and drop the
+   revert commits.
+
+### What is verified without hardware
+
+As of 2026-12-16, with the image of `d9f81c7610`:
+
+* The kernel builds for rtl838x. checkpatch is clean on `f1cb0d105c`.
+* Built as a module (`CONFIG_REALTEK_PHY_MULTIPORT=m`, out of tree against
+  the built kernel), the PHY driver links. The PR's version fails there
+  with `modpost: "soc_info" [realtek_multiport.ko] undefined!`, as greptile
+  said.
+* rtl838x-qemu, `./rtl838x.sh test` with `-M rtl838x,rtl8332m=on`: all 51
+  checks pass. lan8's PHY binds as "Realtek RTL8208L (internal)" (new
+  check; dmesg shows it for all 8 ports), lan8 offers only 10/100, the ports run at 100 Mb/s, plus
+  sysupgrade, reboot, watchdog and LEDs as before.
+* The same image on the plain `-M rtl838x` machine (an RTL8380M with
+  gigabit internal PHYs): all 8 PHYs bind as "Realtek RTL8218B (internal)"
+  and lan8 offers 1000baseT/Full, so the gigabit path is unchanged.
+* The model is the limit: QEMU's FE PHY (`rtl838x_switch.c`, `fe_phys`:
+  BMSR `0x786d`, ESTATUS `0`) reports what a Fast Ethernet PHY should,
+  not values read from the board. The detection
+  stands or falls with the first two hardware checks.
+* Not committed in rtl838x-qemu: the new check in
+  `tests/test_openwrt_rtl8332m.py` (it reads
+  `/sys/bus/mdio_bus/devices/realtek-mdio-0:08/driver`, as DSA ports have no
+  `phydev` link) and the ad hoc `out/gbit_regression.py <image> [machine]`
+  used for the gigabit boot. The repo had uncommitted RTL8332M model work
+  before, too.
 
 ## External watchdog
 
@@ -229,12 +356,38 @@ qemu-system-mips -M rtl838x -m 128 -nographic -no-reboot \
 U-Boot environment and sysinfo MAC address. `snapshot=on` leaves the file
 unchanged.
 
+## Open hardware checks
+
+To do on the board with an image from this branch. The FE PHYs are at SMI
+addresses 8..15 (lan8..lan1). To read PHY registers, install `mdio-tools`
+(`mdio` lists the buses, then `mdio <bus> <addr> raw <reg>`), or `phytool`
+(`phytool read lan8/8/1`); check the syntax with `--help` on the board.
+
+* [ ] PHY ID of an FE PHY, registers 2 and 3: `0x001c` / `0xca4x`. If it
+  differs, the new match does not apply and genphy binds (also 10/100 only).
+* [ ] BMSR (register 1) bit 8 (ESTATEN) is 0, or ESTATUS (register 15)
+  bits 13/12 (1000BASE-T full/half) are 0. **This is the key fact for the
+  RTL8208L detection.** Note the values of registers 1 and 15 for the PR.
+* [ ] `dmesg | grep "PHY \[realtek-mdio"` (or `readlink
+  /sys/bus/mdio_bus/devices/realtek-mdio-0:0X/driver`) names
+  "Realtek RTL8208L (internal)" on all 8 ports, and `dmesg` shows no PHY
+  errors.
+* [ ] `ethtool lanX` shows no 1000baseT. Links come up at 10 and at 100
+  Mb/s, with autonegotiation and forced (`ethtool -s lanX autoneg off speed
+  10 duplex full`), and traffic flows.
+* [ ] `rtl821x_config_init()` (clears the PHY-mode EEE bit in PHYCR2, page
+  0xa43) does no harm on the FE PHY: links stay stable, `ethtool
+  --show-eee lanX` looks sane.
+* [ ] The RJ45 LEDs still show link/activity and speed.
+* [ ] Boot, watchdog, reset button and power inputs still behave as before
+  (no regression from the rework).
+* [ ] The power input polarity.
+* [ ] Optional, if an RTL8380 board is at hand: its internal PHYs still bind
+  as "Realtek RTL8218B (internal)" with 1000baseT.
+
 ## Known limitations
 
-* Not yet verified on hardware:
-  * the internal FE PHY's ID (if it differs from 0x001cca40, genphy binds to
-    it, which is also limited to 10/100);
-  * the power input polarity.
+* Not yet verified on hardware: see [Open hardware checks](#open-hardware-checks).
 * The external watchdog's exact timeout is unknown (see
   [External watchdog](#external-watchdog)). The last stretch nothing toggles
   is now the first ~0.35 s of the kernel.
