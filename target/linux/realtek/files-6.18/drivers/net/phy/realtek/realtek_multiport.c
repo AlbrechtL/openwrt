@@ -21,8 +21,6 @@
 #include <linux/workqueue.h>
 #include "../phylib.h"
 
-#include <asm/mach-rtl-otto/mach-rtl-otto.h>
-
 /*
  * Realtek PHYs have three special page registers. Register 31 (page select) switches the
  * register pages and gives access to special registers that are mapped into register
@@ -87,11 +85,17 @@
 #define PHY_ID_RTL8218B_I		0x001cca40
 #define PHY_ID_RTL8214QF		0x001ccab0
 
-/* These PHYs share the same id (0x001cc981) */
+/*
+ * These PHYs share an id: RTL8214FC, RTL8214FB and RTL8218B (external) that of
+ * PHY_ID_RTL8214_OR_8218, RTL8218B (internal) and RTL8208L (internal) that of
+ * PHY_ID_RTL8218B_I.
+ */
 #define PHY_IS_NOT_RTL821X		0
 #define PHY_IS_RTL8214FC		1
 #define PHY_IS_RTL8214FB		2
 #define PHY_IS_RTL8218B_E		3
+#define PHY_IS_RTL8218B_I		4
+#define PHY_IS_RTL8208L_I		5
 
 struct rtl821x_shared_priv {
 	int base_addr;
@@ -227,6 +231,47 @@ static int rtl8214fc_match_phy_device(struct phy_device *phydev,
 				      const struct phy_driver *phydrv)
 {
 	return rtl821x_match_phy_device(phydev) == PHY_IS_RTL8214FC;
+}
+
+/*
+ * The internal PHYs of the RTL8380 (RTL8218B, gigabit) and of the RTL8330/RTL8332 (RTL8208L,
+ * Fast Ethernet) report the same id. Tell them apart by their abilities: the RTL8208L has no
+ * extended status, or none that offers 1000BASE-T.
+ */
+static int rtl8218b_int_match_type(struct phy_device *phydev)
+{
+	int val;
+
+	if (!phy_id_compare_model(phydev->phy_id, PHY_ID_RTL8218B_I))
+		return PHY_IS_NOT_RTL821X;
+
+	val = phy_read(phydev, MII_BMSR);
+	if (val < 0)
+		return PHY_IS_NOT_RTL821X;
+
+	if (!(val & BMSR_ESTATEN))
+		return PHY_IS_RTL8208L_I;
+
+	val = phy_read(phydev, MII_ESTATUS);
+	if (val < 0)
+		return PHY_IS_NOT_RTL821X;
+
+	if (!(val & (ESTATUS_1000_TFULL | ESTATUS_1000_THALF)))
+		return PHY_IS_RTL8208L_I;
+
+	return PHY_IS_RTL8218B_I;
+}
+
+static int rtl8218b_int_match_phy_device(struct phy_device *phydev,
+					 const struct phy_driver *phydrv)
+{
+	return rtl8218b_int_match_type(phydev) == PHY_IS_RTL8218B_I;
+}
+
+static int rtl8208l_int_match_phy_device(struct phy_device *phydev,
+					 const struct phy_driver *phydrv)
+{
+	return rtl8218b_int_match_type(phydev) == PHY_IS_RTL8208L_I;
 }
 
 static int rtl821x_read_page(struct phy_device *phydev)
@@ -1641,59 +1686,6 @@ static int rtl8218b_int_cable_test_get_status(struct phy_device *phydev, bool *f
 	return __rtl821x_cable_test_get_status(phydev, finished, true);
 }
 
-/*
- * The RTL833x (RTL8330/RTL8332) are the Fast Ethernet members of the RTL838x family. Their
- * internal PHYs on ports 0..23 answer like the RTL8218B internal PHY of the RTL8380, but they
- * are 10/100 only. On those ports, advertising 1000BASE-T would let phylink set up a gigabit
- * link the hardware cannot do. Should such a PHY ever report an ID of its own, genphy binds to
- * it and reads the 10/100 abilities from BMSR, which gives the same result.
- */
-static bool rtl8218b_int_is_fe(struct phy_device *phydev)
-{
-	return soc_is_rtl833x() && phydev->mdio.addr < RTL833X_FE_PORTS;
-}
-
-static int rtl8218b_int_get_features(struct phy_device *phydev)
-{
-	if (rtl8218b_int_is_fe(phydev))
-		linkmode_copy(phydev->supported, PHY_BASIC_FEATURES);
-	else
-		linkmode_copy(phydev->supported, PHY_GBIT_FEATURES);
-
-	/* As phylib does for a driver with static features */
-	return genphy_c45_read_eee_abilities(phydev);
-}
-
-/*
- * PHYSR (register 26) and the MDI/MDI-X control in PHYCR1 are registers of the gigabit
- * RTL8218B. On the 10/100 ports set up and resolve the link with the standard registers
- * instead, as every Fast Ethernet PHY has them.
- */
-static int rtl8218b_int_config_aneg(struct phy_device *phydev)
-{
-	if (rtl8218b_int_is_fe(phydev))
-		return genphy_config_aneg(phydev);
-
-	return rtl821x_config_aneg(phydev);
-}
-
-static int rtl8218b_int_read_status(struct phy_device *phydev)
-{
-	if (rtl8218b_int_is_fe(phydev))
-		return genphy_read_status(phydev);
-
-	return rtl821x_read_status(phydev);
-}
-
-/* The RTCT sequence forces 1000/Full, which a Fast Ethernet PHY cannot do */
-static int rtl8218b_int_cable_test_start(struct phy_device *phydev)
-{
-	if (rtl8218b_int_is_fe(phydev))
-		return -EOPNOTSUPP;
-
-	return rtl821x_cable_test_start(phydev);
-}
-
 /* The test is of the copper side; a combo port must use copper */
 static int rtl8214fc_cable_test_start(struct phy_device *phydev)
 {
@@ -1760,18 +1752,36 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 		.write_page	= rtl821x_write_page,
 	},
 	{
-		PHY_ID_MATCH_MODEL(PHY_ID_RTL8218B_I),
+		.match_phy_device = rtl8218b_int_match_phy_device,
 		.name		= "Realtek RTL8218B (internal)",
 		.cable_test_get_status = rtl8218b_int_cable_test_get_status,
-		.cable_test_start = rtl8218b_int_cable_test_start,
-		.config_aneg	= rtl8218b_int_config_aneg,
+		.cable_test_start = rtl821x_cable_test_start,
+		.config_aneg	= rtl821x_config_aneg,
 		.config_init	= rtl821x_config_init,
-		.get_features	= rtl8218b_int_get_features,
+		.features	= PHY_GBIT_FEATURES,
 		.flags		= PHY_POLL_CABLE_TEST,
 		.probe		= rtl8218b_phy_probe,
 		.read_mmd	= rtl821x_read_mmd,
 		.read_page	= rtl821x_read_page,
-		.read_status	= rtl8218b_int_read_status,
+		.read_status	= rtl821x_read_status,
+		.resume		= genphy_resume,
+		.suspend	= genphy_suspend,
+		.write_mmd	= rtl821x_write_mmd,
+		.write_page	= rtl821x_write_page,
+	},
+	{
+		/*
+		 * PHYSR (register 26), the MDI/MDI-X control in PHYCR1 and the RTCT sequence,
+		 * which forces 1000/Full, are of the gigabit RTL8218B. Set up and resolve the
+		 * link with the standard registers (genphy) and offer no cable test.
+		 */
+		.match_phy_device = rtl8208l_int_match_phy_device,
+		.name		= "Realtek RTL8208L (internal)",
+		.config_init	= rtl821x_config_init,
+		.features	= PHY_BASIC_FEATURES,
+		.probe		= rtl8218b_phy_probe,
+		.read_mmd	= rtl821x_read_mmd,
+		.read_page	= rtl821x_read_page,
 		.resume		= genphy_resume,
 		.suspend	= genphy_suspend,
 		.write_mmd	= rtl821x_write_mmd,
