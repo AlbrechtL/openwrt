@@ -2,6 +2,17 @@
 
 include ./common.mk
 
+define Device/albrecht_rtl8332m-fe-switch
+  $(Device/uimage-rt-loader)
+  SOC := rtl8332
+  DEVICE_VENDOR := Albrecht
+  DEVICE_MODEL := RTL8332M FE switch
+  IMAGE_SIZE := 13312k
+  UIMAGE_MAGIC := 0x83800000
+  RT_LOADER_WDT_GPIO := 1
+endef
+TARGET_DEVICES += albrecht_rtl8332m-fe-switch
+
 define Device/allnet_all-sg8208m
   SOC := rtl8382
   IMAGE_SIZE := 7168k

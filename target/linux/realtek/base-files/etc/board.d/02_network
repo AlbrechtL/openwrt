@@ -140,6 +140,16 @@ realtek_setup_macs()
 	local label_mac=""
 
 	case $board in
+	albrecht,rtl8332m-fe-switch)
+		# "mac=001e940acc14" in the sysinfo block, right behind its CRC32;
+		# U-Boot's ethaddr is a placeholder
+		lan_mac=$(strings "$(find_mtd_part sysinfo)" | \
+			sed -n 's/.*mac=\([0-9a-fA-F]\{12\}\).*/\1/p' | head -n 1)
+		lan_mac=$(macaddr_canonicalize "$lan_mac")
+		label_mac=$lan_mac
+		lan_mac_start=$lan_mac
+		eth0_mac=$lan_mac
+		;;
 	allnet,all-sg8208m|\
 	apresia,aplgs120gtss|\
 	d-link,dgs-1210-10mp-f|\
