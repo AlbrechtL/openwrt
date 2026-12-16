@@ -12,8 +12,7 @@
 #include <dt-bindings/gpio/gpio.h>
 
 / {
-	compatible = "albrecht,rtl8332m-fe-switch", "realtek,rtl8332-soc",
-		     "realtek,rtl838x-soc";
+	compatible = "albrecht,rtl8332m-fe-switch", "realtek,rtl838x-soc";
 	model = "RTL8332M FE switch";
 
 	memory@0 {
