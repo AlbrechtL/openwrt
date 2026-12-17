@@ -14,6 +14,17 @@ define Device/albrecht_rtl8332m-8fe-switch
 endef
 TARGET_DEVICES += albrecht_rtl8332m-8fe-switch
 
+define Device/albrecht_rtl8382m-16gb-switch
+  $(Device/uimage-rt-loader)
+  SOC := rtl8382
+  DEVICE_VENDOR := Albrecht
+  DEVICE_MODEL := RTL8382M 16GB switch
+  IMAGE_SIZE := 13312k
+  UIMAGE_MAGIC := 0x83800000
+  SUPPORTED_DEVICES += albrecht,rtl8382mi-test
+endef
+TARGET_DEVICES += albrecht_rtl8382m-16gb-switch
+
 define Device/allnet_all-sg8208m
   SOC := rtl8382
   IMAGE_SIZE := 7168k

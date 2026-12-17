@@ -8,7 +8,8 @@ touch /etc/config/ubootenv
 board=$(board_name)
 
 case "$board" in
-albrecht,rtl8332m-8fe-switch)
+albrecht,rtl8332m-8fe-switch|\
+albrecht,rtl8382m-16gb-switch)
 	ubootenv_add_mtd "u-boot-env" "0x0" "0x10000" "0x10000"
 	;;
 apresia,aplgs120gtss)
