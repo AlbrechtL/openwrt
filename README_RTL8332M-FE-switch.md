@@ -41,6 +41,11 @@ compatibles. The board uses
 This is the reworked version after the review of the upstream PR, see the
 next section. The PR itself still has the first version.
 
+**The hardware disproves this detection** (2026-12-17, see
+[Hardware results](#hardware-results-2026-12-17)): the board's FE PHYs report
+ESTATEN and 1000BASE-T Full, so all 8 bind as "Realtek RTL8218B (internal)"
+and advertise 1000baseT/Full. Only QEMU's FE PHY model passes the check.
+
 ## Upstream PR #27567: review feedback
 
 PR: https://github.com/openwrt/openwrt/pull/27567, "realtek: Add RTL8332 SoC
@@ -109,7 +114,32 @@ rework went in as new commits on top:
 | `693231e0e9` | Revert "realtek: add RTL8330/RTL8332 SoC detection": no users left | 1 |
 | `d9f81c7610` | realtek: rtl8332m-fe-switch: use the rtl838x-soc compatible | - |
 
-### Next steps (after the hardware checks below)
+### Next steps
+
+**Blocked:** the plan below assumed that the register detection works. It does
+not on the board (see [Hardware results](#hardware-results-2026-12-17)), so
+thread 2 cannot be answered with "done as suggested". Options:
+
+* **`max-speed = <100>` on the board's PHY nodes**: phylib's standard DT
+  property, no driver change, nothing on the MAC side. The PHY keeps the
+  RTL8218B (internal) driver, which works for 10/100 on the board (link tests
+  below). The PR would then only add the board-independent LED commit, and
+  the 10/100 limit goes into the device commit.
+* **Tell the PHYs apart some other way.** The stock firmware does not do it
+  by register either: the Realtek SDK picks the PHY driver from its hardware
+  profile, that is from the chip (see
+  [Stock firmware](#stock-firmware-realtek-sdk)). A PHY-side difference would
+  need an RTL8380 board to compare against. Pages 0x40/0x41, which the SDK
+  writes on RTL833x, read 0 here; nothing is known for the RTL8218B.
+* **Reply to plappermaul** with the register values below and ask how they
+  want it solved: the PHY cannot identify itself, and the SDK uses the chip.
+
+Whichever it is: first find out whether the PHY really links at 1000 Mb/s
+with a gigabit partner (open check below). If it does, and traffic then
+fails because the MAC is Fast Ethernet only, the limit belongs on the MAC
+side after all.
+
+The original plan, for reference:
 
 1. Make the clean series on a fresh branch from `627e6a5607`:
    1. `realtek: phy: add the RTL8208L internal Fast Ethernet PHY`:
@@ -155,6 +185,102 @@ As of 2026-12-16, with the image of `d9f81c7610`:
   `phydev` link) and the ad hoc `out/gbit_regression.py <image> [machine]`
   used for the gigabit boot. The repo had uncommitted RTL8332M model work
   before, too.
+
+### Hardware results (2026-12-17)
+
+Image `r39445-7161197924` (this branch plus the debug tools below), booted
+as initramfs. The chip reads `MODEL_NAME_INFO` (`0x1b0000d4`) `0x83326800`,
+`CHIP_INFO` (`0x1b0000d8`) `0xa0036275`.
+
+**PHY registers.** All 8 FE PHYs (SMI 8..15) read the same, before any
+link:
+
+| Reg | Value | Meaning |
+|---|---|---|
+| 0 BMCR | `0x1140` | autoneg, full duplex, speed bit 6 (1000) set |
+| 1 BMSR | `0x79c9` | **ESTATEN (bit 8) set** |
+| 2 / 3 PHYID | `0x001c` / `0xca40` | as expected |
+| 4 ANAR | `0x0de1` | 10/100 half/full, pause |
+| 6 ANER | `0x0064` | |
+| 9 GBCR | `0x0e00` | **advertises 1000BASE-T Full**, multi-port device |
+| 10 GBSR | `0x0000` | |
+| 15 ESTATUS | `0x2000` | **1000BASE-T Full** |
+| 16..23 | `0x0000` | page 0 |
+| 24..30 | `0x008c 0x0043 0x5000 0x8020 0x0001 0x0200 0x0000` | page 0, PHY 8 |
+| 31 | `0x0000` | page |
+| page 0x40 reg 0x10, page 0x41 regs 0x13..0x15 | `0x0000` | the registers the SDK writes on RTL833x (`mdio ... mscc <phy> raw <page>:<reg>`) |
+
+So `rtl8218b_int_match_type()` returns RTL8218B: every port binds as
+"Realtek RTL8218B (internal)", `ethtool` shows 1000baseT/Full as
+supported and advertised, and EEE lists 1000baseT/Full. The "Realtek RTL8208L
+(internal)" driver is registered but never matches.
+
+**Link tests** on lan3 (PHY 13), against a 10/100 NIC that advertises
+`0xcde1`, with the RTL8218B (internal) driver. Traffic: 100 to 300 pings of
+1400 bytes per mode (`ping -A`):
+
+| Mode | Result |
+|---|---|
+| autoneg, advertise 10/100/1000 + pause (boot) | 100/Full, 0% loss |
+| autoneg, advertise 10/100 | 100/Full |
+| autoneg, advertise 10 only | 10/Full, 0% loss |
+| forced 10 full / half | link, 0% loss |
+| forced 100 full / half, MDI, MDI-X or auto | link, 0% loss, **but only after a 10 Mb/s link or a port down/up** |
+| forced 100, set straight from an autoneg 100 link | **no link** (BMCR `0x2100`, BMSR `0x79c9`), 3 of 3 times, also with MDI-X forced afterwards; `ip link set lan3 down`/`up` brings it up |
+| EEE | `enabled - active` at 100/Full, link stable for 18 min |
+
+The forced 100 failure looks like the PHY needs a real link break before it
+links in forced mode. Not tested with another link partner, nor with
+genphy.
+
+**MAC side** (`devmem`, physical addresses `0x1b00xxxx`): with lan3 up,
+`MAC_LINK_STS` (`0xa188`) = `0x2000` (port 13), `MAC_LINK_SPD_STS`
+(`0xa190`) = `0x04000000` (port 13 = 100M, `0` at 10M), `MAC_LINK_DUP_STS`
+(`0xa19c`) = `0x2000`. `MAC_FORCE_MODE_CTRL` of port 13 (`0xa138`) =
+`0x00d71ede`: `FORCE_EN` is 0, so the PHY polling unit sets the MAC. The
+LED registers: `LED_MODE_SEL` (`0x1004`) `0x4`, `LED_GLB_CTRL` (`0xa000`)
+`0x2f39eb1b`, `LED_MODE_CTRL` (`0xa004`) `0x3e807d00`, `LED_P_EN_CTRL`
+(`0xa008`) `0xff00`.
+
+**Other:** boot and watchdog fine (up 18 min), `reset-mac` `out hi`,
+released reset button `in hi`, no failsafe. pwr1 reads `in lo`, pwr2
+`in hi`. The only kernel error is `eth0: Failed to create a device link to
+DSA switch`, also seen on the previous boot.
+
+### Stock firmware (Realtek SDK)
+
+From the static analysis in `../smartline_oring_analysis` (the stock
+firmware is a bare-metal application with the Realtek RTK SDK; disassembled
+with `tools/mips/xref.py`, addresses in `extracted/runtime1_image.bin`):
+
+* The SDK does not identify the PHY by its registers. It takes the PHY
+  type from the compiled-in hardware profile (`phy_identify_driver_find_by_phyType`;
+  this board: `RTL8208L_INT`, PHY type 4, ports 8..15). The profile is per
+  board, so in effect per chip.
+* Its 8208 driver handles 10/100 only: speed and duplex in reg 0 (the force
+  function at `0x8021f778` clears bit 6 and sets bit 13), abilities in
+  reg 4 (`phy_8208_autoNegoAbility_set`, mask `~0x1e1`), restart through
+  BMCR bit 9. It never writes reg 9 (GBCR) or reads reg 15, so the PHY
+  probably advertises 1000 Full under the stock firmware as well.
+* `phy_8208_init` (around `0x802211d8`) on an RTL833x (chip id `0x8330`),
+  per port: page 0x40 reg 0x10 = `0x8403` (first port of each group of 8
+  only), page 0x41 reg 0x13 = `0x0001`, reg 0x15 = `0x00ff`, reg 0x14 =
+  `0x00ff`, then (`0x8021f6ec`) bit 4 of page 0 reg 0x1f on the group's base
+  port. What these do is unknown.
+
+### Debug image
+
+The image used for the results above adds `mdio-tools` (+
+`kmod-mdio-netlink`), `phytool`, `ethtool-full` (instead of `ethtool`),
+`iperf3`, `CONFIG_KERNEL_DEVMEM` and BusyBox `devmem`. They are in the local
+`.config` only, not in `diffconfig.rtl8332m-fe-switch`. Notes:
+
+* `mdio realtek-mdio-0 phy 13 raw 1` reads a register;
+  `mdio realtek-mdio-0 mscc 13 raw 0x40:16` reads page 0x40 reg 16 (select,
+  access and restore in one locked sequence; pages up to 0xff only, so not
+  the RTL8218B's pages 0xa4x).
+* `devmem` needs physical addresses: `0x1b00a188`, not `0xbb00a188`.
+* BusyBox `ping` has no fractional `-i`; use `-A`.
 
 ## External watchdog
 
@@ -310,6 +436,12 @@ make defconfig
 make -j$(nproc)
 ```
 
+The diffconfig is the minimum for the board. The `.config` in use adds
+about 100 packages on top (LuCI, rpcd/uhttpd, clixon with
+`clixon-uci-netconf-ssh`, openssh-server, and the debug tools, see
+[Debug image](#debug-image)). `cp diffconfig... .config` throws them away:
+to add something, append to `.config` and run `make defconfig`.
+
 Images in `bin/targets/realtek/rtl838x/`:
 
 * `openwrt-realtek-rtl838x-albrecht_rtl8332m-fe-switch-initramfs-kernel.bin`
@@ -358,36 +490,49 @@ unchanged.
 
 ## Open hardware checks
 
-To do on the board with an image from this branch. The FE PHYs are at SMI
-addresses 8..15 (lan8..lan1). To read PHY registers, install `mdio-tools`
-(`mdio` lists the buses, then `mdio <bus> <addr> raw <reg>`), or `phytool`
-(`phytool read lan8/8/1`); check the syntax with `--help` on the board.
+On the board with the debug image (see [Debug image](#debug-image)). The FE
+PHYs are at SMI addresses 8..15 (lan8..lan1). Results in
+[Hardware results](#hardware-results-2026-12-17).
 
-* [ ] PHY ID of an FE PHY, registers 2 and 3: `0x001c` / `0xca4x`. If it
-  differs, the new match does not apply and genphy binds (also 10/100 only).
-* [ ] BMSR (register 1) bit 8 (ESTATEN) is 0, or ESTATUS (register 15)
-  bits 13/12 (1000BASE-T full/half) are 0. **This is the key fact for the
-  RTL8208L detection.** Note the values of registers 1 and 15 for the PR.
-* [ ] `dmesg | grep "PHY \[realtek-mdio"` (or `readlink
-  /sys/bus/mdio_bus/devices/realtek-mdio-0:0X/driver`) names
-  "Realtek RTL8208L (internal)" on all 8 ports, and `dmesg` shows no PHY
-  errors.
-* [ ] `ethtool lanX` shows no 1000baseT. Links come up at 10 and at 100
-  Mb/s, with autonegotiation and forced (`ethtool -s lanX autoneg off speed
-  10 duplex full`), and traffic flows.
-* [ ] `rtl821x_config_init()` (clears the PHY-mode EEE bit in PHYCR2, page
-  0xa43) does no harm on the FE PHY: links stay stable, `ethtool
-  --show-eee lanX` looks sane.
+Done on 2026-12-17:
+
+* [x] PHY ID of an FE PHY, registers 2 and 3: `0x001c` / `0xca40`.
+* [x] ~~BMSR bit 8 (ESTATEN) is 0, or ESTATUS bits 13/12 are 0.~~ **Fails:**
+  BMSR `0x79c9`, ESTATUS `0x2000`. The RTL8208L detection does not work.
+* [x] ~~All 8 ports bind as "Realtek RTL8208L (internal)".~~ **Fails:**
+  "Realtek RTL8218B (internal)" on all 8. No PHY errors in `dmesg`.
+* [x] ~~`ethtool lanX` shows no 1000baseT.~~ **Fails:** 1000baseT/Full
+  supported and advertised. Links at 10 and 100 Mb/s with autoneg and
+  forced, with traffic, on lan3; forced 100 needs a link break first (see
+  the link tests).
+* [x] `rtl821x_config_init()` (EEE bit in PHYCR2): EEE active at 100/Full,
+  link stable. Tested with the RTL8218B driver, which runs the same
+  `config_init`.
+* [x] Boot, watchdog, `reset-mac`, released reset button: as before.
+
+Still open, they need someone at the board:
+
+* [ ] **A gigabit partner on a spare port**: does the PHY link at 1000 Mb/s
+  (it advertises 1000 Full), and does traffic then pass? This decides where
+  the 10/100 limit goes (see [Next steps](#next-steps)).
 * [ ] The RJ45 LEDs still show link/activity and speed.
-* [ ] Boot, watchdog, reset button and power inputs still behave as before
-  (no regression from the rework).
-* [ ] The power input polarity.
+* [ ] The reset button starts failsafe mode when pressed in the failsafe
+  window.
+* [ ] The power input polarity: pwr1 reads `lo`, pwr2 `hi`. Which supplies
+  were connected?
+* [ ] Optional: forced 100 straight from an autoneg 100 link, with another
+  link partner.
 * [ ] Optional, if an RTL8380 board is at hand: its internal PHYs still bind
-  as "Realtek RTL8218B (internal)" with 1000baseT.
+  as "Realtek RTL8218B (internal)" with 1000baseT, and a register dump to
+  compare with the RTL8208L's.
 
 ## Known limitations
 
-* Not yet verified on hardware: see [Open hardware checks](#open-hardware-checks).
+* The RTL8208L detection of the rework does not work on the board: the FE
+  ports run with the RTL8218B (internal) driver and advertise 1000baseT/Full.
+  See [Next steps](#next-steps) and [Open hardware checks](#open-hardware-checks).
+* Forced 100 Mb/s gets no link when set straight from an autoneg 100 link,
+  until the port goes down and up.
 * The external watchdog's exact timeout is unknown (see
   [External watchdog](#external-watchdog)). The last stretch nothing toggles
   is now the first ~0.35 s of the kernel.
