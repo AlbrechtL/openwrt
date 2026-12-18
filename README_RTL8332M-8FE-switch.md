@@ -14,7 +14,7 @@ Ethernet member of the RTL838x family.
 | Reset button | GPIO 14, active low |
 | Watchdog | external, toggled on GPIO 1 |
 | LEDs | RTL8231 pin 22 = ring, 23 = fault (also the alarm relay), 25 = rm, active low; RJ45 LEDs on RTL8231 pins 0..21 in LED mode |
-| Power inputs | RTL8231 pin 27 = pwr1, 28 = pwr2 (switch events BTN_0 / BTN_1, `TYPE=switch`) |
+| Power inputs | RTL8231 pin 27 = pwr1, 28 = pwr2, low while a supply is connected (switch events BTN_0 / BTN_1, `TYPE=switch`) |
 | MAC address | `mac=` in the `sysinfo` partition |
 
 * OpenWrt device: `albrecht_rtl8332m-8fe-switch`
@@ -56,6 +56,10 @@ What is not handled, as the driver cannot know it is a FE PHY:
   sequence, which forces 1000/Full. Not tried on the board.
 * The MACs of ports 0..23 still offer gigabit to phylink; the PHY limits
   the link. Whether these MACs could run at 1000 is unknown.
+* EEE: `max-speed` does not limit the EEE modes, so `ethtool --show-eee`
+  still lists 1000baseT/Full as supported and advertised. Harmless, as the
+  link cannot come up at 1000; `eee-broken-1000t` on the PHY nodes would
+  hide it.
 
 The stock firmware does it the same way in effect: the Realtek SDK takes
 the PHY type from its per-board hardware profile, not from the PHY (see
@@ -127,7 +131,8 @@ yet); the PR text links its commit on the fork.
   gigabit, the ports run at 100/Full, plus switching, LEDs, watchdog,
   sysupgrade and reboot as before. The FE PHY model now claims gigabit as
   the board does, so the "no gigabit" checks pass only through `max-speed`.
-* Not yet on the board (see [Open hardware checks](#open-hardware-checks)).
+* On the board on 2026-12-18, see
+  [Hardware results](#hardware-results-2026-12-18-max-speed-image).
 
 The v1 PR's module build failure (`CONFIG_REALTEK_PHY_MULTIPORT=m`) is gone
 with the SoC detection; the PHY driver is upstream's again.
@@ -193,6 +198,39 @@ LED registers: `LED_MODE_SEL` (`0x1004`) `0x4`, `LED_GLB_CTRL` (`0xa000`)
 released reset button `in hi`, no failsafe. pwr1 reads `in lo`, pwr2
 `in hi`. The only kernel error is `eth0: Failed to create a device link to
 DSA switch`, also seen on the previous boot.
+
+### Hardware results (2026-12-18, `max-speed` image)
+
+Image `r39439-54a4d75c9a` (`albrecht-devices`, built from the diffconfig only,
+so without the debug tools), sysupgraded. The live device tree has
+`max-speed = 100` on `ethernet-phy@8`..`@15`.
+
+* All 8 ports bind as "Realtek RTL8218B (internal)". `ethtool lanX`:
+  supported and advertised are 10baseT and 100baseT Half/Full only, no
+  1000baseT.
+* lan3 against the 10/100 NIC: 100/Full with autoneg; advertise 10 only
+  gives 10/Full; back to 100/Full afterwards, 0% loss in 20 pings of
+  1400 bytes.
+* lan8 against a gigabit partner (it advertises 10/100/1000baseT/Full):
+  **100/Full**, `flow control rx/tx`, EEE active; it answers pings over
+  the bridge.
+* EEE: 1000baseT/Full is still listed as supported and advertised (see
+  [Kernel support](#kernel-support-for-the-rtl833x)).
+* RJ45 LEDs show link/activity and speed.
+* Power inputs: with a supply on pwr1 only, pwr1 reads `lo` and pwr2 `hi`,
+  so the inputs are active low. The DTS declared them active high; fixed to
+  `GPIO_ACTIVE_LOW`.
+* Reset button: a short press while running reboots the board; pressed in
+  the failsafe window, it starts failsafe mode (`- failsafe button reset
+  was pressed -`).
+* Same day, the image rebuilt with the full `.config` (debug tools) and the
+  `GPIO_ACTIVE_LOW` fix, sysupgraded: GBCR (reg 9) reads `0x0c00` on all 8
+  FE PHYs, so no 1000BASE-T advertised. BMCR `0x3100`, BMSR `0x79c9`
+  (`0x79ed` with link), ANAR `0x0de1`, ESTATUS `0x2000`. pwr1 and pwr2 show
+  as `ACTIVE LOW` in `/sys/kernel/debug/gpio`. Booted from pwr2 alone, pwr2
+  reads `lo` and pwr1 `hi`. A supply plugged into pwr1 while running gives
+  `BUTTON=BTN_0 ACTION=pressed TYPE=switch`, unplugged `ACTION=released`
+  (logged by a `logger` script in `/etc/rc.button/BTN_0`).
 
 ### Stock firmware (Realtek SDK)
 
@@ -462,18 +500,24 @@ Done on 2026-12-17:
   `config_init`.
 * [x] Boot, watchdog, `reset-mac`, released reset button: as before.
 
-Still open, they need someone at the board:
+Done on 2026-12-18, with the `max-speed` image (see
+[Hardware results](#hardware-results-2026-12-18-max-speed-image)):
 
-* [ ] **The `max-speed` image** (`albrecht-devices`, or `rtl8332m-device-v2`):
-  `ethtool lanX` shows no 1000baseT, supported or advertised; GBCR (reg 9)
-  reads `0x0c00` (no 1000 Full); links at 10 and 100 Mb/s as before; the
-  PHYs still bind as "Realtek RTL8218B (internal)".
-* [ ] With that image, a gigabit partner on a spare port links at 100/Full.
-* [ ] The RJ45 LEDs still show link/activity and speed.
-* [ ] The reset button starts failsafe mode when pressed in the failsafe
-  window.
-* [ ] The power input polarity: pwr1 reads `lo`, pwr2 `hi`. Which supplies
-  were connected?
+* [x] `ethtool lanX` shows no 1000baseT, supported or advertised; links at
+  10 and 100 Mb/s; the PHYs still bind as "Realtek RTL8218B (internal)".
+* [x] A gigabit partner on lan8 links at 100/Full, with traffic.
+* [x] The RJ45 LEDs show link/activity and speed.
+* [x] The power input polarity: a supply on pwr1 reads `lo`, the open pwr2
+  `hi`, so active low.
+* [x] The reset button starts failsafe mode when pressed in the failsafe
+  window, and reboots the running board.
+* [x] GBCR (reg 9) reads `0x0c00` (no 1000 Full) on all 8 FE PHYs.
+* [x] The pwr events with `GPIO_ACTIVE_LOW`: plugging a supply into pwr1
+  gives `ACTION=pressed`, unplugging it `ACTION=released`, both
+  `TYPE=switch`; pwr2 reads `lo` with a supply on it.
+
+Still open:
+
 * [ ] Optional: with an image without `max-speed` (`rtl8332m-device-v1`),
   does a gigabit partner get a 1000 Mb/s link, and does traffic pass? Only
   of interest for whether the RTL833x's port 0..23 MACs could do gigabit.
