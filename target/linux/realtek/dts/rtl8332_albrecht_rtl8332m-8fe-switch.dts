@@ -33,14 +33,14 @@
 		};
 
 		/*
-		 * Power input monitors, "on" while the input pin is high; that
-		 * this means "power present" is inferred. They are switches, not
+		 * Power input monitors, the pin reads 0 while a supply is
+		 * connected (checked on the board). They are switches, not
 		 * buttons: a supply present at boot must not count as a button
 		 * press, which would start failsafe mode.
 		 */
 		pwr1 {
 			label = "pwr1";
-			gpios = <&gpio1 27 GPIO_ACTIVE_HIGH>;
+			gpios = <&gpio1 27 GPIO_ACTIVE_LOW>;
 			linux,code = <BTN_0>;
 			linux,input-type = <EV_SW>;
 			debounce-interval = <100>;
@@ -48,7 +48,7 @@
 
 		pwr2 {
 			label = "pwr2";
-			gpios = <&gpio1 28 GPIO_ACTIVE_HIGH>;
+			gpios = <&gpio1 28 GPIO_ACTIVE_LOW>;
 			linux,code = <BTN_1>;
 			linux,input-type = <EV_SW>;
 			debounce-interval = <100>;
